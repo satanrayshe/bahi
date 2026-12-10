@@ -22,7 +22,8 @@ export default function Verify() {
   return (
     <>
       <div className="cover"><div className="wrap bar"><a className="brand" href="/"><span className="hi" aria-hidden>बही</span><span className="en">Bahi</span></a></div></div>
-      <main className="wrap" style={{ paddingTop: 40, paddingBottom: 64, maxWidth: 720 }}>
+      <main className="wrap" style={{ paddingTop: 40, paddingBottom: 64 }}>
+        <div style={{ maxWidth: 720 }}>
         <h1 style={{ fontSize: 36 }}>Check a signed report</h1>
         <p className="muted" style={{ marginTop: 10 }}>A wallet holder can sign their Bahi report. Choose the signed statement here to confirm which wallet signed it and that nothing was edited. The check runs in your browser.</p>
         <div className="page ruled" style={{ marginTop: 22, paddingTop: 20, paddingRight: 20, paddingBottom: 20 }}>
@@ -47,6 +48,7 @@ export default function Verify() {
           ) : null}
         </div>
         <p className="muted" style={{ marginTop: 16, fontSize: 14 }}>A valid signature shows who produced the report. It does not show that the figures are right for your tax return.</p>
+        </div>
       </main>
     </>
   );

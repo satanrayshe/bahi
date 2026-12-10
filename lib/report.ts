@@ -132,7 +132,7 @@ export async function loadFx(vs: string, from: number): Promise<{ at: (ts: numbe
 type Series = [number, number][];
 const seriesCache = new Map<string, Series>();
 const windowOf = (ts: number) => Math.floor(ts / WINDOW_SECONDS);
-const MAX_SERIES = 150;
+const MAX_SERIES = 90;
 
 /** Load hourly price series for every (token, 30-day window) the ledger needs. Returns how many were skipped. */
 async function loadPrices(needs: { mint: string; ts: number }[]): Promise<number> {
@@ -155,7 +155,7 @@ async function loadPrices(needs: { mint: string; ts: number }[]): Promise<number
       } catch { /* leave unpriced: the rows are flagged as estimates */ }
     }
   };
-  await Promise.all([worker(), worker(), worker(), worker()]);
+  await Promise.all([worker(), worker(), worker()]);
   return missing.length - ask.length;
 }
 
