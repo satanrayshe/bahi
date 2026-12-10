@@ -16,7 +16,7 @@ const run = (trades: RawTrade[], transfers: RawTransfer[], o: { fx?: (t: number)
   const { openings, unexplained } = findOpenings(events, o.chain ?? null);
   const price = o.price === undefined ? 10 : o.price;
   return runLedger(events, {
-    openings: openings.map((x) => ({ ...x, usd: price == null ? null : price * x.qty })),
+    openings: openings.map((x) => ({ mint: x.mint, qty: x.qty, ts: x.ts, usd: price == null ? null : price * x.qty })),
     unexplained, priceAt: () => price, fx: o.fx ?? (() => 1), sales: new Set(o.sales ?? []),
   });
 };
@@ -66,7 +66,7 @@ test('a transfer out is not a sale unless the user says so', () => {
   const moved = run(trades, [out], { price: 25 });
   assert.equal(moved.disposals.filter((d) => d.mint === X).length, 0);
   assert.equal(moved.holdings.find((h) => h.mint === X)!.qty, 6);
-  const sold = run(trades, [out], { price: 25, sales: [out.id] });
+  const sold = run(trades, [out], { price: 25, sales: [out.id + '#out'] });
   const d = sold.disposals.find((x) => x.mint === X)!;
   assert.equal(d.via, 'sale'); assert.equal(d.costLocal, 40); assert.equal(d.proceedsLocal, 100);
 });
@@ -104,4 +104,23 @@ test('Indian tax year runs 1 April to 31 March on India time', () => {
   assert.equal(new Date(p.from * 1000).toISOString(), '2026-03-31T18:30:00.000Z');
   assert.equal(indiaTaxYearOf(Date.UTC(2026, 2, 31, 18, 29) / 1000), 2025);
   assert.equal(indiaTaxYearOf(Date.UTC(2026, 2, 31, 18, 30) / 1000), 2026);
+});
+
+test('a token that comes in and leaves in one transaction nets to nothing', () => {
+  const events = buildEvents([], [xfer(100, 'p', 'in', X, 5), xfer(100, 'p', 'out', X, 5)]);
+  assert.equal(events.length, 0);
+});
+
+test('transfers that swap one token for another in one transaction are valued from prices', () => {
+  const r = run([trade(50, 'a', USDC, 100, 1, X, 10, 10)], [xfer(100, 'p', 'out', X, 10), xfer(100, 'p', 'in', Y, 4)], { price: 30 });
+  const d = r.disposals.find((x) => x.mint === X)!;
+  assert.equal(d.proceedsLocal, 300); assert.equal(d.costLocal, 100); assert.equal(d.estimated, true);
+  assert.equal(r.holdings.find((h) => h.mint === Y)!.costLocal, 300);
+  assert.equal(r.movements.length, 0);
+});
+
+test('an exchange with no price on either side carries the cost over', () => {
+  const r = run([trade(50, 'a', USDC, 100, 1, X, 10, 10)], [xfer(100, 'p', 'out', X, 10), xfer(100, 'p', 'in', Y, 4)], { price: null });
+  assert.equal(r.disposals.filter((x) => x.mint === X).length, 0);
+  assert.equal(r.holdings.find((h) => h.mint === Y)!.costLocal, 100);
 });

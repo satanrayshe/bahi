@@ -129,27 +129,45 @@ export async function loadFx(vs: string, from: number): Promise<{ at: (ts: numbe
 }
 
 // ---- historical token prices ----
-const priceCache = new Map<string, number | null>();
-const hourKey = (mint: string, ts: number) => `${mint}:${Math.floor(ts / 3600) * 3600}`;
-const MAX_LOOKUPS = 160;
+type Series = [number, number][];
+const seriesCache = new Map<string, Series>();
+const windowOf = (ts: number) => Math.floor(ts / WINDOW_SECONDS);
+const MAX_SERIES = 150;
 
+/** Load hourly price series for every (token, 30-day window) the ledger needs. Returns how many were skipped. */
 async function loadPrices(needs: { mint: string; ts: number }[]): Promise<number> {
-  const missing = [...new Set(needs.map((n) => hourKey(n.mint, n.ts)))].filter((k) => !priceCache.has(k));
-  const ask = missing.slice(0, MAX_LOOKUPS);
-  const chunks: string[][] = [];
-  for (let i = 0; i < ask.length; i += 20) chunks.push(ask.slice(i, i + 20));
+  const count = new Map<string, number>();
+  for (const n of needs) {
+    const k = `${n.mint}:${windowOf(n.ts)}`;
+    if (!seriesCache.has(k)) count.set(k, (count.get(k) ?? 0) + 1);
+  }
+  // Busiest series first, so a cap only ever drops the rarely used ones.
+  const missing = [...count.entries()].sort((x, y) => y[1] - x[1]).map((x) => x[0]);
+  const ask = missing.slice(0, MAX_SERIES);
   let i = 0;
   const worker = async () => {
-    while (i < chunks.length) {
-      const c = chunks[i++];
+    while (i < ask.length) {
+      const k = ask[i++];
+      const [mint, w] = k.split(':');
       try {
-        const r = await get<{ prices: (number | null)[] }>(`/api/price-at?q=${c.join(',')}`);
-        c.forEach((k, j) => priceCache.set(k, r.prices[j] ?? null));
+        const r = await get<{ points: Series }>(`/api/series?mint=${mint}&w=${w}`);
+        seriesCache.set(k, r.points);
       } catch { /* leave unpriced: the rows are flagged as estimates */ }
     }
   };
-  await Promise.all([worker(), worker()]);
+  await Promise.all([worker(), worker(), worker(), worker()]);
   return missing.length - ask.length;
+}
+
+/** USD price of a token at a time: the last hourly point at or before it, or the first one soon after. */
+function priceAt(mint: string, ts: number): number | null {
+  const s = seriesCache.get(`${mint}:${windowOf(ts)}`);
+  if (!s || !s.length) return null;
+  let lo = 0, hi = s.length - 1;
+  if (s[0][0] > ts) return s[0][0] - ts <= 86400 ? s[0][1] : null;
+  while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (s[mid][0] <= ts) lo = mid; else hi = mid - 1; }
+  if (ts - s[lo][0] <= 7 * 86400) return s[lo][1];
+  return null;
 }
 
 // ---- token names and live prices ----
@@ -170,7 +188,11 @@ async function loadTokens(mints: string[]): Promise<void> {
 export async function buildReport(loaded: Loaded, currency: string, sales: Set<string>): Promise<Report> {
   const { events, chain } = loaded;
   const { openings, unexplained } = findOpenings(events, chain);
-  const needs = [...openings.map((o) => ({ mint: o.mint, ts: o.ts })), ...priceNeeds(events)];
+  const needs = [
+    ...openings.map((o) => ({ mint: o.mint, ts: o.ts })),
+    ...openings.filter((o) => o.seen != null).map((o) => ({ mint: o.mint, ts: o.seen as number })),
+    ...priceNeeds(events),
+  ];
   const mints = new Set<string>([SOL]);
   for (const e of events) for (const l of [...e.ins, ...e.outs]) mints.add(l.mint);
   for (const o of openings) mints.add(o.mint);
@@ -184,11 +206,12 @@ export async function buildReport(loaded: Loaded, currency: string, sales: Set<s
     loadTokens(order),
   ]);
 
-  const priceAt = (mint: string, ts: number) => priceCache.get(hourKey(mint, ts)) ?? null;
   const ledger = runLedger(events, {
+    // An opening balance is costed at the price when the history starts. A token with no price that day
+    // (often because it did not exist yet) falls back to its price when first seen, then to today's price.
     openings: openings.map((o) => {
-      const p = priceAt(o.mint, o.ts);
-      return { ...o, usd: p == null ? null : p * o.qty };
+      const p = priceAt(o.mint, o.ts) ?? (o.seen != null ? priceAt(o.mint, o.seen) : null) ?? tokenCache.get(o.mint)?.priceUsd ?? null;
+      return { mint: o.mint, qty: o.qty, ts: o.ts, usd: p == null ? null : p * o.qty };
     }),
     unexplained, priceAt, fx: fx.at, sales,
   });

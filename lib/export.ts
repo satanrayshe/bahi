@@ -87,3 +87,18 @@ export function verifySigned(input: unknown): Verdict {
   const ok = nacl.sign.detached.verify(new TextEncoder().encode(s.statement), sig, key);
   return { ok, reason: ok ? 'Signed by this wallet. The text has not been changed since.' : 'The signature does not match. The file was edited or signed by another wallet.', fields };
 }
+
+/** Build the CSV, have the wallet sign a statement over it, and hand both files to the user. */
+export async function signAndDownload(o: {
+  address: string; period: Period; currency: string; rows: Disposal[]; tokens: Map<string, TokenInfo>; summary: Summary;
+  signMessage: (m: Uint8Array) => Promise<Uint8Array>; fileBase: string;
+}): Promise<void> {
+  const csv = gainsCsv(o.rows, o.tokens, o.currency);
+  const statement = statementText({ address: o.address, period: o.period, currency: o.currency, summary: o.summary, csvHash: await sha256Hex(csv), issued: new Date().toISOString() });
+  const signature = await o.signMessage(new TextEncoder().encode(statement));
+  download(`${o.fileBase}.csv`, csv, 'text/csv;charset=utf-8');
+  download(`${o.fileBase}-signed.json`, JSON.stringify(makeSigned(o.address, statement, signature), null, 2), 'application/json');
+}
+
+export const signError = (e: unknown) =>
+  e instanceof Error && /reject|denied|cancel/i.test(e.message) ? 'You cancelled the signature.' : 'The wallet could not sign. Nothing was changed.';

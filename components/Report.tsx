@@ -1,7 +1,7 @@
 'use client';
 import { useMemo, useState } from 'react';
 import { day, money, qty, short } from '@/lib/format';
-import { download, gainsCsv, makeSigned, sha256Hex, statementText } from '@/lib/export';
+import { download, gainsCsv, signAndDownload, signError } from '@/lib/export';
 import type { Report as ReportData } from '@/lib/report';
 import { ALL_TIME, INDIA, calendarYear, indiaEstimate, indiaTaxYear, indiaTaxYearOf, summarise, type Period } from '@/lib/tax';
 import type { Disposal, TokenInfo } from '@/lib/types';
@@ -90,7 +90,8 @@ export function Report({ report, sales, onToggleSale, connectedAddress, onConnec
   const m = (v: number, o?: { sign?: boolean }) => money(v, currency, o);
   const cls = (v: number) => (v > 0.005 ? 'gain' : v < -0.005 ? 'loss' : '');
   const moves = useMemo(() => [...ledger.movements].sort((a, b) => b.ts - a.ts), [ledger]);
-  const openingCount = ledger.openings.length;
+  // Worthless leftovers and spam tokens also sit in a wallet from before: only count openings that carry a cost.
+  const openingCount = ledger.openings.filter((o) => (o.usd ?? 0) >= 1).length;
   const isOwner = connectedAddress === loaded.address;
   const fileBase = `bahi-${loaded.address.slice(0, 4)}-${loaded.address.slice(-4)}-${period.key}`;
 
@@ -99,14 +100,10 @@ export function Report({ report, sales, onToggleSale, connectedAddress, onConnec
   const sign = async () => {
     setSignState({ busy: true });
     try {
-      const csv = gainsCsv([...rows].reverse(), tokens, currency);
-      const statement = statementText({ address: loaded.address, period, currency, summary: sum, csvHash: await sha256Hex(csv), issued: new Date().toISOString() });
-      const signature = await signMessage(new TextEncoder().encode(statement));
-      download(`${fileBase}.csv`, csv, 'text/csv;charset=utf-8');
-      download(`${fileBase}-signed.json`, JSON.stringify(makeSigned(loaded.address, statement, signature), null, 2), 'application/json');
+      await signAndDownload({ address: loaded.address, period, currency, rows: [...rows].reverse(), tokens, summary: sum, signMessage, fileBase });
       setSignState({ done: true });
     } catch (e) {
-      setSignState({ error: e instanceof Error && /reject|denied|cancel/i.test(e.message) ? 'You cancelled the signature.' : 'The wallet could not sign. Nothing was changed.' });
+      setSignState({ error: signError(e) });
     }
   };
 
@@ -174,6 +171,9 @@ export function Report({ report, sales, onToggleSale, connectedAddress, onConnec
             <h2>India tax worksheet</h2>
             <p>{period.label}, {day(period.from, 'inr')} to {day(period.to - 1, 'inr')}. An estimate, not tax advice.</p>
           </header>
+          {sum.net < 0 && india.total > 0 ? (
+            <p className="note" style={{ marginBottom: 12 }} data-testid="lost-but-taxed"><b>You lost money overall, and tax is still due.</b> The sales that made a gain are taxed on their own. The sales that lost {m(india.lossesIgnored)} do not reduce them.</p>
+          ) : null}
           <div className="page ruled sheet">
             <div className="calc">
               <div className="line"><span>Consideration received<small>market value of what you got for each sale or swap</small></span><span className="num">{m(sum.proceeds)}</span></div>
@@ -220,7 +220,7 @@ export function Report({ report, sales, onToggleSale, connectedAddress, onConnec
                   <tr key={d.id}>
                     <td><Token mint={d.mint} tokens={tokens} /></td>
                     <td className="r num hide-s">{qty(d.qty)}</td>
-                    <td className="hide-s">{day(d.acquiredTs, currency)}</td>
+                    <td className="hide-s">{d.source === 'opening' ? `Before ${day(d.acquiredTs || loaded.firstTs || 0, currency)}` : day(d.acquiredTs, currency)}</td>
                     <td>{day(d.disposedTs, currency)}</td>
                     <td className="r num hide-s">{m(d.costLocal)}</td>
                     <td className="r num hide-s">{m(d.proceedsLocal)}</td>
@@ -312,6 +312,7 @@ export function Report({ report, sales, onToggleSale, connectedAddress, onConnec
           {loaded.chain ? ` Balances were checked against Solana at slot ${loaded.slot?.toLocaleString('en-US')}.` : ' Live balances could not be reconciled, so holdings come from the trade history alone.'}
           {ledger.unexplained.length ? ` ${ledger.unexplained.length} ${ledger.unexplained.length === 1 ? 'balance is' : 'balances are'} lower on chain than the history explains (network fees, account rent, or activity outside trades and transfers); the report follows the chain.` : ''}
           {' '}Native SOL movements under 0.01 SOL are treated as fees and left out.
+          {sum.rows ? <> <span data-testid="est" data-est={`${sum.estimatedRows}/${sum.rows}`}>{sum.estimatedRows} of the {sum.rows} rows in this period rest on an estimated cost or value.</span></> : null}
         </p>
       </section>
     </main>

@@ -4,11 +4,14 @@ import type { Wallet } from '@wallet-standard/base';
 import { Report } from '@/components/Report';
 import { WalletPicker } from '@/components/WalletPicker';
 import { isSolanaAddress } from '@/lib/base58';
+import { signAndDownload, signError } from '@/lib/export';
 import { CURRENCIES, short } from '@/lib/format';
+import { ALL_TIME, summarise } from '@/lib/tax';
 import { buildReport, loadWallet, type Loaded, type Progress, type Report as ReportData } from '@/lib/report';
 import { useSolanaWallets } from '@/lib/wallet';
 
-const SAMPLE = process.env.NEXT_PUBLIC_SAMPLE_WALLET || '';
+// A public Solana wallet with a few months of ordinary trading, so anyone can try the app without their own address.
+const SAMPLE = process.env.NEXT_PUBLIC_SAMPLE_WALLET || 'HKWsQL1VTaTyZjWFZrty2EPJiWzXekYRrjt8nbuqcnMV';
 
 type View =
   | { name: 'home' }
@@ -31,7 +34,7 @@ export default function Home() {
 
   const open = useCallback(async (address: string, cur: string) => {
     const run = ++runRef.current;
-    setError(null); setProgress([]); setSales(new Set());
+    setError(null); setProgress([]); setSales(new Set()); setNil({});
     setView({ name: 'loading', address });
     try {
       const loaded = await loadWallet(address, (p) => { if (run === runRef.current) setProgress((x) => [...x, p]); });
@@ -111,6 +114,15 @@ export default function Home() {
     window.history.replaceState(null, '', window.location.pathname);
   };
 
+  const [nil, setNil] = useState<{ busy?: boolean; done?: boolean; error?: string }>({});
+  const signNil = async (address: string) => {
+    setNil({ busy: true });
+    try {
+      await signAndDownload({ address, period: ALL_TIME, currency, rows: [], tokens: new Map(), summary: summarise([], ALL_TIME), signMessage, fileBase: `bahi-${address.slice(0, 4)}-${address.slice(-4)}-nil` });
+      setNil({ done: true });
+    } catch (e) { setNil({ error: signError(e) }); }
+  };
+
   const last = progress[progress.length - 1];
 
   return (
@@ -180,7 +192,13 @@ export default function Home() {
             <h2>A clean page</h2>
             <p>Wallet {short(view.address, 5)} holds nothing and has no swaps or transfers on record since the history begins. There is nothing to report and nothing to pay tax on.</p>
             <p>Bought on an exchange? Coins that never left the exchange are not in this wallet, so they will not show up here.</p>
-            <button className="btn line small" style={{ marginTop: 16 }} onClick={home}>Try another wallet</button>
+            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 16 }}>
+              {connected?.account.address === view.address ? <button className="btn small" onClick={() => void signNil(view.address)} disabled={nil.busy} data-testid="sign">{nil.busy ? 'Waiting for your wallet' : 'Sign a nil statement'}</button> : null}
+              <button className="btn line small" onClick={home}>Try another wallet</button>
+            </div>
+            {connected?.account.address === view.address ? <p style={{ fontSize: 14 }}>A nil statement says this wallet had nothing to report. Signing is free and moves nothing, and anyone can <a href="/verify">check it</a>.</p> : null}
+            {nil.done ? <p className="gain" data-testid="signed-ok" style={{ fontSize: 14 }}>Signed. The statement is in your downloads.</p> : null}
+            {nil.error ? <p className="err">{nil.error}</p> : null}
           </div>
         </main>
       ) : null}

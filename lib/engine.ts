@@ -82,15 +82,47 @@ export function buildEvents(trades: RawTrade[], transfers: RawTransfer[]): Ledge
     });
   }
 
+  // Plain transfers, grouped by transaction. A token that comes in and goes straight out nets to nothing.
+  // A transaction that sends one token and receives another is an exchange the trade data did not label
+  // (a lending deposit, a wrap, a trade on a venue CoinGecko does not track): it is kept as an unpriced swap.
   const seenT = new Set<string>();
+  const txGroups = new Map<string, RawTransfer[]>();
   for (const t of transfers) {
     if (seenT.has(t.id) || byTx.has(t.tx) || !(t.amt > 0)) continue;
     seenT.add(t.id);
-    const leg: Leg = { mint: norm(t.mint), qty: t.amt, usd: null };
-    events.push({
-      id: t.id, ts: t.ts, tx: t.tx, block: blockOf(t.id), kind: t.dir,
-      outs: t.dir === 'out' ? [leg] : [], ins: t.dir === 'in' ? [leg] : [], other: t.other,
-    });
+    const g = txGroups.get(t.tx);
+    if (g) g.push(t); else txGroups.set(t.tx, [t]);
+  }
+  for (const [tx, list] of txGroups) {
+    const net = new Map<string, { d: number; gross: number; first: RawTransfer }>();
+    for (const t of list) {
+      const mint = norm(t.mint);
+      const cur = net.get(mint) ?? { d: 0, gross: 0, first: t };
+      cur.d += t.dir === 'in' ? t.amt : -t.amt;
+      cur.gross += t.amt;
+      net.set(mint, cur);
+    }
+    const outs: (Leg & { first: RawTransfer })[] = [], ins: (Leg & { first: RawTransfer })[] = [];
+    for (const [mint, v] of net) {
+      if (Math.abs(v.d) <= v.gross * 0.005) continue;
+      (v.d < 0 ? outs : ins).push({ mint, qty: Math.abs(v.d), usd: null, first: v.first });
+    }
+    const first = list[0];
+    if (outs.length && ins.length) {
+      events.push({
+        id: `${first.id}#x`, ts: first.ts, tx, block: blockOf(first.id), kind: 'swap',
+        outs: outs.map(({ mint, qty }) => ({ mint, qty, usd: null })), ins: ins.map(({ mint, qty }) => ({ mint, qty, usd: null })),
+      });
+      continue;
+    }
+    for (const l of [...outs, ...ins]) {
+      const dir = outs.includes(l) ? 'out' : 'in';
+      const leg: Leg = { mint: l.mint, qty: l.qty, usd: null };
+      events.push({
+        id: `${l.first.id}#${dir}`, ts: first.ts, tx, block: blockOf(first.id), kind: dir,
+        outs: dir === 'out' ? [leg] : [], ins: dir === 'in' ? [leg] : [], other: l.first.other,
+      });
+    }
   }
 
   const rank = { in: 0, swap: 1, out: 2 } as const;
@@ -102,8 +134,7 @@ export function buildEvents(trades: RawTrade[], transfers: RawTransfer[]): Ledge
 export function priceNeeds(events: LedgerEvent[]): { mint: string; ts: number }[] {
   const out: { mint: string; ts: number }[] = [];
   for (const e of events) {
-    if (e.kind === 'swap') continue;
-    for (const l of [...e.ins, ...e.outs]) out.push({ mint: l.mint, ts: e.ts });
+    for (const l of [...e.ins, ...e.outs]) if (e.kind !== 'swap' || l.usd == null) out.push({ mint: l.mint, ts: e.ts });
   }
   return out;
 }
@@ -116,11 +147,13 @@ export function priceNeeds(events: LedgerEvent[]): { mint: string; ts: number }[
 export function findOpenings(
   events: LedgerEvent[],
   chain: Map<string, number> | null,
-): { openings: { mint: string; qty: number; ts: number }[]; unexplained: { mint: string; qty: number }[] } {
+): { openings: { mint: string; qty: number; ts: number; seen: number | null }[]; unexplained: { mint: string; qty: number }[] } {
   const bal = new Map<string, number>();
   const low = new Map<string, number>();
   const firstTs = new Map<string, number>();
+  const gross = new Map<string, number>();
   for (const e of events) {
+    for (const l of [...e.ins, ...e.outs]) gross.set(l.mint, (gross.get(l.mint) ?? 0) + l.qty);
     for (const l of e.ins) {
       bal.set(l.mint, (bal.get(l.mint) ?? 0) + l.qty);
       if (!firstTs.has(l.mint)) firstTs.set(l.mint, e.ts);
@@ -133,21 +166,23 @@ export function findOpenings(
     }
   }
   const t0 = events.length ? events[0].ts : Math.floor(Date.now() / 1000);
-  const openings: { mint: string; qty: number; ts: number }[] = [];
+  const openings: { mint: string; qty: number; ts: number; seen: number | null }[] = [];
   const unexplained: { mint: string; qty: number }[] = [];
   const mints = new Set([...bal.keys(), ...(chain ? chain.keys() : [])]);
   for (const mint of mints) {
+    // Ignore differences that are only floating-point dust against the volume that moved.
+    const dust = Math.max(EPS, (gross.get(mint) ?? 0) * 1e-6);
     const deficit = -(low.get(mint) ?? 0);
-    let opening = deficit > EPS ? deficit : 0;
+    let opening = deficit > dust ? deficit : 0;
     const end = (bal.get(mint) ?? 0) + opening;
     if (chain) {
       const real = chain.get(mint) ?? 0;
       const diff = real - end;
       const ref = Math.max(real, end);
-      if (diff > ref * 0.002 && diff > EPS) opening += diff;
-      else if (diff < -ref * 0.002 && -diff > EPS) unexplained.push({ mint, qty: -diff });
+      if (diff > ref * 0.002 && diff > dust) opening += diff;
+      else if (diff < -ref * 0.002 && -diff > dust) unexplained.push({ mint, qty: -diff });
     }
-    if (opening > EPS) openings.push({ mint, qty: opening, ts: Math.min(t0, firstTs.get(mint) ?? t0) });
+    if (opening > dust) openings.push({ mint, qty: opening, ts: t0, seen: firstTs.get(mint) ?? null });
   }
   return { openings, unexplained };
 }
@@ -203,7 +238,7 @@ export function runLedger(events: LedgerEvent[], o: LedgerOptions): LedgerResult
     return taken;
   };
 
-  const dispose = (e: LedgerEvent, leg: Leg, usd: number | null, via: 'swap' | 'sale') => {
+  const dispose = (e: LedgerEvent, leg: Leg, usd: number | null, via: 'swap' | 'sale', rough = false) => {
     const rate = o.fx(e.ts);
     const pieces = take(leg.mint, leg.qty);
     pieces.forEach((p, i) => {
@@ -215,14 +250,37 @@ export function runLedger(events: LedgerEvent[], o: LedgerOptions): LedgerResult
         acquiredTs: p.ts, source: p.source, disposedTs: e.ts, tx: e.tx, via,
         costUsd: p.costUsd, costLocal: p.costLocal, proceedsUsd, proceedsLocal,
         gainLocal: proceedsLocal - p.costLocal,
-        estimated: p.unpriced || p.source !== 'buy' || usd == null || via === 'sale',
+        // Flag a row when a figure is an assumption rather than a traded price: an opening balance,
+        // a missing price, a transfer-only exchange, or a transfer the holder marked as a sale.
+        estimated: rough || p.unpriced || p.source === 'opening' || usd == null || via === 'sale',
       });
     });
   };
 
   for (const e of events) {
     const rate = o.fx(e.ts);
-    if (e.kind === 'swap') {
+    if (e.kind === 'swap' && e.outs.some((l) => l.usd == null)) {
+      // An exchange seen only as transfers: value it from hourly prices, preferring the SOL or stablecoin side.
+      const val = (l: Leg) => { const p = o.priceAt(l.mint, e.ts); return p == null ? null : p * l.qty; };
+      const ov = e.outs.map(val), iv = e.ins.map(val);
+      const full = (v: (number | null)[]) => v.every((x) => x != null);
+      const sum = (v: (number | null)[]) => v.reduce<number>((a, x) => a + (x ?? 0), 0);
+      const anchored = (l: Leg[]) => l.every((x) => ANCHORS.has(x.mint));
+      const v = full(ov) && anchored(e.outs) ? sum(ov) : full(iv) && anchored(e.ins) ? sum(iv) : full(ov) ? sum(ov) : full(iv) ? sum(iv) : null;
+      if (v == null) {
+        // No price on either side: carry the cost over to what was received, with no gain or loss.
+        let usd = 0, local = 0;
+        for (const leg of e.outs) for (const p of take(leg.mint, leg.qty)) { usd += p.costUsd; local += p.costLocal; }
+        for (const leg of e.ins) push(leg.mint, { qty: leg.qty, costUsd: usd / e.ins.length, costLocal: local / e.ins.length, ts: e.ts, source: 'received', unpriced: true });
+      } else {
+        const share = (vals: (number | null)[], i: number) => (full(vals) && sum(vals) > 0 ? (vals[i] as number) / sum(vals) : 1 / vals.length);
+        e.outs.forEach((leg, i) => dispose(e, leg, v * share(ov, i), 'swap', true));
+        e.ins.forEach((leg, i) => {
+          const usd = v * share(iv, i);
+          push(leg.mint, { qty: leg.qty, costUsd: usd, costLocal: usd * rate, ts: e.ts, source: 'buy', unpriced: false });
+        });
+      }
+    } else if (e.kind === 'swap') {
       for (const leg of e.outs) dispose(e, leg, leg.usd, 'swap');
       for (const leg of e.ins) {
         const usd = leg.usd ?? 0;
@@ -254,7 +312,7 @@ export function runLedger(events: LedgerEvent[], o: LedgerOptions): LedgerResult
       mint, qty,
       costUsd: l.reduce((s, x) => s + x.costUsd, 0),
       costLocal: l.reduce((s, x) => s + x.costLocal, 0),
-      estimated: l.some((x) => x.unpriced || x.source !== 'buy'),
+      estimated: l.some((x) => x.unpriced || x.source === 'opening'),
     });
   }
   return { disposals, movements, holdings, openings: o.openings, unexplained: o.unexplained };

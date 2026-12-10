@@ -25,7 +25,7 @@ export default function Verify() {
       <main className="wrap" style={{ paddingTop: 40, paddingBottom: 64, maxWidth: 720 }}>
         <h1 style={{ fontSize: 36 }}>Check a signed report</h1>
         <p className="muted" style={{ marginTop: 10 }}>A wallet holder can sign their Bahi report. Choose the signed statement here to confirm which wallet signed it and that nothing was edited. The check runs in your browser.</p>
-        <div className="page ruled" style={{ marginTop: 22, padding: '20px 20px 20px 0' }}>
+        <div className="page ruled" style={{ marginTop: 22, paddingTop: 20, paddingRight: 20, paddingBottom: 20 }}>
           <label htmlFor="st" style={{ fontWeight: 600 }}>1. Signed statement (.json)</label>
           <div style={{ marginTop: 8 }}><input id="st" type="file" accept="application/json,.json" onChange={(e) => void onStatement(e.target.files?.[0])} data-testid="statement-file" /></div>
           {verdict ? (
