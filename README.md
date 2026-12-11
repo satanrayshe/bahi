@@ -8,6 +8,7 @@ Paste a Solana wallet address, or connect a wallet. Bahi prices every swap at th
 
 - Live app: https://getbahi.vercel.app
 - One click to try it: [open the sample wallet](https://getbahi.vercel.app/?wallet=HKWsQL1VTaTyZjWFZrty2EPJiWzXekYRrjt8nbuqcnMV)
+- Demo video: https://youtu.be/bm-2fvy8VEQ
 
 Built for the Long Tail hackathon (Coingecko API x Superteam), Consumer Apps track. All of it was written between 1 and 15 December 2026.
 
